@@ -152,24 +152,26 @@ class Trainer:
         return DataLoader(self.train_dataset, **dataloader_kwargs)
 
     def _create_optimizer(self):
-        no_decay = ["bias", "LayerNorm.weight", "layer_norm.weight"]
+        decay_params, no_decay_params = [], []
+        for name, p in self.model.named_parameters():
+            if not p.requires_grad:
+                continue
+            # Biases and 1-D parameters (LLaMA's RMSNorm weights are named
+            # "...layernorm" / "norm", not "LayerNorm") are excluded from weight decay.
+            if p.ndim < 2 or name.endswith("bias") or "norm" in name.lower():
+                no_decay_params.append(p)
+            else:
+                decay_params.append(p)
+
         optimizer_grouped_parameters = [
-            {
-                "params": [
-                    p
-                    for n, p in self.model.named_parameters()
-                    if not any(nd in n for nd in no_decay) and p.requires_grad
-                ],
-                "weight_decay": self.args.weight_decay,
-            },
-            {
-                "params": [
-                    p
-                    for n, p in self.model.named_parameters()
-                    if any(nd in n for nd in no_decay) and p.requires_grad
-                ],
-                "weight_decay": 0.0,
-            },
+            {"params": decay_params, "weight_decay": self.args.weight_decay},
+            {"params": no_decay_params, "weight_decay": 0.0},
+        ]
+        # Empty groups must not reach the optimizer. DeepSpeed removes them during
+        # initialize(), which leaves the LR scheduler with more lambdas than param
+        # groups and raises "zip() argument 2 is longer than argument 1".
+        optimizer_grouped_parameters = [
+            g for g in optimizer_grouped_parameters if len(g["params"]) > 0
         ]
 
         try:
