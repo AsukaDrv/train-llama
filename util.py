@@ -42,13 +42,11 @@ def retry_on_failure(func, *args, **kwargs):
 
 def download_training_state(repo_id, repo_type="dataset"):
     try:
-        return json.loads(
-            open(
-                hf_hub_download(
-                    repo_id=repo_id, filename="training_state.json", repo_type=repo_type
-                )
-            ).read()
+        path = hf_hub_download(
+            repo_id=repo_id, filename="training_state.json", repo_type=repo_type
         )
+        with open(path) as f:
+            return json.load(f)
     except Exception as e:
         print(f"No resumable training state found for {repo_id}: {e}")
         return None
@@ -131,9 +129,8 @@ def save_model_to_disk(trainer, output_dir="output", state=None):
     trainer.processing_class.save_pretrained(output_dir)
 
     if state is not None:
-        open(os.path.join(output_dir, "training_state.json"), "w").write(
-            json.dumps(state)
-        )
+        with open(os.path.join(output_dir, "training_state.json"), "w") as f:
+            f.write(json.dumps(state))
 
     print(f"Model and tokenizer saved to {output_dir}")
 
@@ -152,7 +149,8 @@ def upload_model(trainer, repo_id, commit_message, extra_files=None):
         trainer.processing_class.save_pretrained(temp_dir)
 
         for filename, content in (extra_files or {}).items():
-            open(os.path.join(temp_dir, filename), "w").write(content)
+            with open(os.path.join(temp_dir, filename), "w") as f:
+                f.write(content)
 
         total_files = sum(len(files) for _, _, files in os.walk(temp_dir))
         print(f"Uploading {total_files} files...")

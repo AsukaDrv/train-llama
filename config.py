@@ -29,6 +29,7 @@ class Config:
 
     def _load_environment_variables(self):
         self.IS_SPACE = bool(os.environ.get("SPACE_ID"))
+        self._custom_processor = None
 
         self.epochs = float(os.environ.get("EPOCHS", "3"))
         self.lr = float(os.environ.get("LEARNING_RATE", "3e-4"))
@@ -54,6 +55,9 @@ class Config:
         self.MAX_CONSECUTIVE_NAN_STEPS = int(
             os.environ.get("MAX_CONSECUTIVE_NAN_STEPS", "50")
         )
+        # Limit the number of examples read from the dataset (0 = use all).
+        # Useful for quick demos and smoke tests.
+        self.MAX_EXAMPLES = int(os.environ.get("MAX_EXAMPLES", "0"))
         self.SEED = 42
 
         self.INSTRUCT_FINETUNE_BOOL = os.environ.get("INST", "false").lower() == "true"
@@ -168,6 +172,11 @@ class Config:
                 elif total_params > self.TARGET_PARAMETERS and diff > best_diff:
                     break
 
+        if best_config is None:
+            raise RuntimeError(
+                f"No valid model topology found for TARGET_PARAMETERS={self.TARGET_PARAMETERS}"
+            )
+
         self.HIDDEN_SIZE = best_config[0]
         self.NUM_HIDDEN_LAYERS = best_config[1]
         self.INTERMEDIATE_SIZE = best_config[2]
@@ -227,11 +236,16 @@ class Config:
             return f"{val}b"
 
     def get_custom_processor(self):
+        # Compile once and reuse; this is called for every batch otherwise.
+        if self._custom_processor is not None:
+            return self._custom_processor
+
         try:
             func_code = f"def process(text, tok, isinst):\n    {self.CUSTOM_PROCESSOR}\n    return result"
             local_scope = {}
             exec(func_code, {"__builtins__": __builtins__}, local_scope)
-            return local_scope["process"]
+            self._custom_processor = local_scope["process"]
+            return self._custom_processor
         except Exception as e:
             print(f"Error compiling CUSTOM_PROCESSOR: {e}")
             raise

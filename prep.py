@@ -99,25 +99,36 @@ def create_model(tokenizer):
     return model
 
 
+def limit_examples(dataset):
+    if config.MAX_EXAMPLES > 0:
+        return dataset.take(config.MAX_EXAMPLES)
+    return dataset
+
+
 def load_data():
-    return load_dataset(
-        (
-            config.INSTRUCT_DATASET
-            if config.INSTRUCT_FINETUNE_BOOL
-            else config.INPUT_DATASET
-        ),
-        split="train",
-        streaming=True,
-        download_config=download_config,
+    dataset_name = (
+        config.INSTRUCT_DATASET
+        if config.INSTRUCT_FINETUNE_BOOL
+        else config.INPUT_DATASET
+    )
+    return limit_examples(
+        load_dataset(
+            dataset_name,
+            split="train",
+            streaming=True,
+            download_config=download_config,
+        )
     )
 
 
 def load_full_dataset():
-    return load_dataset(
-        config.INPUT_DATASET,
-        split="train",
-        streaming=True,
-        download_config=download_config,
+    return limit_examples(
+        load_dataset(
+            config.INPUT_DATASET,
+            split="train",
+            streaming=True,
+            download_config=download_config,
+        )
     )
 
 

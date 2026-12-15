@@ -174,9 +174,9 @@ def main():
         model_kwargs = {"use_cache": False}
 
         if config.BF16:
-            model_kwargs["dtype"] = torch.bfloat16
+            model_kwargs["torch_dtype"] = torch.bfloat16
         elif config.FP16:
-            model_kwargs["dtype"] = torch.float16
+            model_kwargs["torch_dtype"] = torch.float16
 
         try:
             model = AutoModelForCausalLM.from_pretrained(

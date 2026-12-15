@@ -1,36 +1,74 @@
 # Train LLaMA
 
-A containerized pipeline for training and fine-tuning LLaMA models using DeepSpeed and Hugging Face's TRL library.
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/AsukaDrv/train-llama/blob/main/train_llama_colab_demo.ipynb)
+
+A containerized pipeline for training and fine-tuning LLaMA-style models using DeepSpeed and Hugging Face's TRL library.
 
 ## Overview
 
 This project provides a streamlined workflow for training LLaMA models with the following features:
 
-- Configurable model architecture and training parameters
+- Configurable model architecture and training parameters (the model shape is derived from a target parameter count)
 - Support for both pre-training and instruction fine-tuning
-- Distributed training using DeepSpeed
+- Distributed training using DeepSpeed (ZeRO stage 2)
 - Automatic data preprocessing and tokenization
+- Optional user-token masking for instruction fine-tuning
 - Hugging Face Hub integration for model hosting
+- Resumable training with a persisted global step
+
+## Try it in Google Colab
+
+The fastest way to see the pipeline work end to end is the demo notebook:
+
+**[Open `train_llama_colab_demo.ipynb` in Colab](https://colab.research.google.com/github/AsukaDrv/train-llama/blob/main/train_llama_colab_demo.ipynb)**
+
+The demo trains a small (~20M parameter) model on a capped subset of [TinyStories](https://huggingface.co/datasets/roneneldan/TinyStories), then generates a sample story. Select a GPU runtime (`Runtime` → `Change runtime type` → `T4 GPU`) before running it. It does not need a Hugging Face account, because it saves the model locally instead of pushing to the Hub.
 
 ## Configuration
 
-The training pipeline can be configured through environment variables. Reference the [config file](./config.py) for available parameters:
+The training pipeline is configured through environment variables. See the [config file](./config.py) for the authoritative list and defaults.
 
-Key parameters include:
+### Core training parameters
 
-- `BATCH_SIZE`: Training batch size
-- `EPOCHS`: Number of training epochs
-- `LEARNING_RATE`: Model learning rate
-- `MAX_LENGTH`: Maximum sequence length
-- `INPUT_DATASET`: Dataset for pre-training
-- `INSTRUCT_DATASET`: Dataset for instruction fine-tuning
-- `INPUT_TOKENIZER`: Pre-trained tokenizer to use (skips tokenizer creation)
-- `OUTPUT_REPO`: Target repository for saving models
-- `CUSTOM_PROCESSOR`: Custom dataset processing function (see below)
-- `PRECISION`: `auto` (default), `bf16`, `fp16`, or `fp32`. `auto` uses bf16 on GPUs that support it (Ampere and newer) and falls back to fp16 otherwise, since bf16 avoids fp16's loss-scaling instability.
-- `TIE_WORD_EMBEDDINGS`: `true` (default) or `false`. Tying the input/output embeddings meaningfully reduces parameter count for small models (the embedding table alone can be ~40% of total parameters at the default 200M/52k-vocab settings), leaving more of the parameter budget for the transformer body.
-- `NUM_KEY_VALUE_HEADS`: Overrides the auto-computed number of key/value heads used for grouped-query attention (GQA). By default this is derived from `NUM_ATTENTION_HEADS` (roughly a 4:1 ratio, adjusted to the nearest valid divisor).
-- `MAX_CONSECUTIVE_NAN_STEPS`: Number of consecutive non-finite loss values tolerated before training aborts with an error (default 50). Individual non-finite steps are skipped (not backpropagated) rather than corrupting the model.
+| Variable | Default | Description |
+| --- | --- | --- |
+| `EPOCHS` | `3` | Number of training epochs |
+| `LEARNING_RATE` | `3e-4` | Peak learning rate (cosine schedule) |
+| `WARMUP_STEPS` | `0` | Linear warmup steps before cosine decay |
+| `WEIGHT_DECAY` | `1e-2` | AdamW weight decay |
+| `BATCH_SIZE` | `4` | Per-device batch size |
+| `GRADIENT_ACCUMULATION_STEPS` | `2` | Micro-batches per optimizer step |
+| `MAX_LENGTH` | `2048` | Maximum sequence length |
+| `PRECISION` | `auto` | `auto`, `bf16`, `fp16`, or `fp32`. `auto` uses bf16 on GPUs that support it (Ampere and newer) and falls back to fp16 otherwise. |
+| `MAX_CONSECUTIVE_NAN_STEPS` | `50` | Consecutive non-finite losses tolerated before training aborts. Individual non-finite batches are skipped rather than backpropagated. |
+
+### Model architecture
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `TARGET_PARAMETERS` | `2e8` | Target total parameter count. The hidden size, layer count, and feed-forward size are chosen to get as close as possible. |
+| `VOCAB_SIZE` | `52000` | Vocabulary size used when training a new tokenizer |
+| `TIE_WORD_EMBEDDINGS` | `true` | Tie input and output embeddings. This meaningfully reduces parameter count for small models, since the embedding table can be ~40% of parameters at the default settings. |
+| `NUM_KEY_VALUE_HEADS` | auto | Overrides the number of key/value heads for grouped-query attention. By default it is derived from the attention head count (roughly 4:1). |
+
+The final output repository name gets a size suffix derived from the computed parameter count, for example `OUTPUT_REPO=myorg/mymodel` becomes `myorg/mymodel-200m`.
+
+### Data and repositories
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `INPUT_DS` | `nroggendorff/microrpus` | Dataset used for pre-training. Must have a `text` column. |
+| `INST_DS` | `nroggendorff/elephant` | Dataset used for instruction fine-tuning. Must have a `text` column. |
+| `MAX_EXAMPLES` | `0` | Caps the number of examples read from the dataset. `0` means use all of them. Useful for demos and smoke tests. |
+| `OUTPUT_REPO` | `nroggendorff/smallama` | Base name of the model repository to push to |
+| `INPUT_REPO` | output repo | Model repository to resume from |
+| `INPUT_TOK` | input repo | Pre-trained tokenizer to use. When it differs from `INPUT_REPO`, tokenizer creation is skipped. |
+| `INST` | `false` | Run instruction fine-tuning instead of pre-training |
+| `INST_SUFFIX` | `it` | Suffix appended to the repo name for the instruction-tuned model |
+| `RESUME` | `false` | Resume from the latest checkpoint |
+| `TEMP_DATA_REPO` | auto | Dataset repo used to store training state when running as a Space. Custom repos are never auto-deleted. |
+| `STARTUP_DURATION_TIMEOUT` | `350m` | Space runtime budget, in minutes (`m`) or hours (`h`) |
+| `TIMEOUT_BUFFER` | `20` | Minutes reserved before the timeout for the final save and push |
 
 ### Custom Dataset Processing
 
@@ -40,6 +78,8 @@ The processor should contain the body of a Python function (without the `def` st
 - Takes three parameters: `text`, `tok`, and `isinst`
 - Processes the text according to your format
 - Stores the result in a variable named `result`
+
+The processor is compiled once per run and cached.
 
 **Example for simple text wrapping:**
 ```python
@@ -58,19 +98,43 @@ messages = []; lines = text.split('\n'); [messages.append({'role': 'user' if i %
 
 ## Requirements
 
-- a huggingface account
-- a huggingface token with write access
-- linked payment information with at least ten USD balance
+- a Hugging Face account
+- a Hugging Face token with write access (`HF_TOKEN`), needed only when pushing to the Hub
+- linked payment information with at least ten USD balance (for Spaces)
 - a prepaid debit card; reference [this post](https://huggingface.co/posts/nroggendorff/896561565033687) to know how to use it without risk of going bankrupt. (optional)
+- an NVIDIA GPU with CUDA 11.8 drivers for local or Docker runs
 
-Dependencies are managed through the [requirements script](./installer.sh).
+Dependencies are pinned in the [Dockerfile](./Dockerfile). Use the Docker image for a reproducible environment.
 
 ## Usage
+
+### Option 1: Google Colab
+
+Open the [demo notebook](https://colab.research.google.com/github/AsukaDrv/train-llama/blob/main/train_llama_colab_demo.ipynb) and run the cells in order.
+
+### Option 2: Hugging Face Space
 
 Duplicate [nroggendorff/train-llama](https://huggingface.co/spaces/nroggendorff/train-llama) and configure variables and secrets.
 
 [Duplicate Space Hotlink](https://huggingface.co/spaces/nroggendorff/train-llama?duplicate=true)
+
 The first run must use `RESUME=false` and `INST=false`.
+
+### Option 3: Local Docker
+
+```bash
+docker build -t train-llama .
+docker run --gpus all -e HF_TOKEN=... -e INPUT_DS=roneneldan/TinyStories -e MAX_EXAMPLES=20000 train-llama
+```
+
+Without `SPACE_ID` set, the pipeline saves the model to `./output` and skips the Hub upload.
+
+## Pipeline
+
+1. `trainer.sh` checks the environment and GPU count.
+2. `prep.py` loads the dataset, creates or loads a tokenizer, formats the examples, and saves the prepared dataset, tokenizer, and model to disk.
+3. `train.py` launches DeepSpeed training on the prepared data.
+4. On a Space, the model and a small `training_state.json` are pushed to the Hub. On a local run, the model is saved to `./output`.
 
 ## License
 
@@ -84,6 +148,7 @@ Contributions are welcome! Please adhere to [CONTRIBUTING](./CONTRIBUTING.md).
 
 - The pipeline uses Git LFS for handling large files.
 - Models are automatically pushed to Hugging Face Hub when running as a Space.
-- When `INPUT_TOKENIZER` is set, tokenizer creation is skipped on the first run, and only the required data is loaded.
+- When `INPUT_TOK` is set, tokenizer creation is skipped on the first run, and only the required data is loaded.
 - Each run saves a small `training_state.json` alongside the model (recording the global step and whether training fully finished). On the next `RESUME=true` run, this lets the learning-rate schedule continue smoothly instead of re-warming-up from scratch every time the Space restarts.
 - The Space variables `RESUME` and `INST` are managed automatically once a run pushes a checkpoint: if a run is stopped early by the timeout, `RESUME` is flipped to `true` so the next restart continues the same phase; once a phase (pretraining or instruction fine-tuning) genuinely finishes all its steps, the pipeline advances on its own (pretraining hands off to instruction fine-tuning with `RESUME` reset to `false`; instruction fine-tuning pauses the Space when done).
+- Padding positions are excluded from the loss.

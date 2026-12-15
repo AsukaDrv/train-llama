@@ -102,6 +102,8 @@ class Trainer:
             }
 
             tokenized["labels"] = tokenized["input_ids"].clone()
+            # Never compute loss on padding positions.
+            tokenized["labels"][tokenized["attention_mask"] == 0] = -100
 
             if self.args.mask_user_tokens:
                 bot_token_id = self.processing_class.convert_tokens_to_ids("<|bot|>")
