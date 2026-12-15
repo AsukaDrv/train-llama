@@ -135,6 +135,33 @@ def save_model_to_disk(trainer, output_dir="output", state=None):
     print(f"Model and tokenizer saved to {output_dir}")
 
 
+def check_hub_login():
+    """Fail fast, before training starts, if no valid Hub credentials exist."""
+    try:
+        user = HfApi().whoami()
+    except Exception as e:
+        raise RuntimeError(
+            "PUSH_TO_HUB is enabled but no valid Hugging Face token was found. "
+            "Log in with `huggingface_hub.login(token=...)` or set HF_TOKEN."
+        ) from e
+    print(f"Authenticated to Hugging Face Hub as: {user['name']}")
+
+
+def push_model_to_hub(trainer, state, commit_message):
+    """Push the trained model and its training_state.json to OUTPUT_REPO."""
+    repo_id = config.OUTPUT_REPO + (
+        f"-{config.INST_SUFFIX}" if config.INSTRUCT_FINETUNE_BOOL else ""
+    )
+    print(f"Pushing model to hub: {repo_id}")
+    upload_model(
+        trainer,
+        repo_id,
+        commit_message,
+        extra_files={"training_state.json": json.dumps(state)},
+    )
+    print(f"Model available at https://huggingface.co/{repo_id}")
+
+
 def upload_model(trainer, repo_id, commit_message, extra_files=None):
     api = HfApi()
 

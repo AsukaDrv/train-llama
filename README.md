@@ -66,6 +66,7 @@ The final output repository name gets a size suffix derived from the computed pa
 | `INST` | `false` | Run instruction fine-tuning instead of pre-training |
 | `INST_SUFFIX` | `it` | Suffix appended to the repo name for the instruction-tuned model |
 | `RESUME` | `false` | Resume from the latest checkpoint |
+| `PUSH_TO_HUB` | `false` | When running outside a Space, push the finished model (and `training_state.json`) to `OUTPUT_REPO` on the Hub. Requires a logged-in session or `HF_TOKEN`. |
 | `TEMP_DATA_REPO` | auto | Dataset repo used to store training state when running as a Space. Custom repos are never auto-deleted. |
 | `STARTUP_DURATION_TIMEOUT` | `350m` | Space runtime budget, in minutes (`m`) or hours (`h`) |
 | `TIMEOUT_BUFFER` | `20` | Minutes reserved before the timeout for the final save and push |
@@ -106,6 +107,8 @@ messages = []; lines = text.split('\n'); [messages.append({'role': 'user' if i %
 
 Dependencies are pinned in the [Dockerfile](./Dockerfile). Use the Docker image for a reproducible environment.
 
+The pinned `datasets` version must be 5.x or newer. Some datasets on the Hub store their schema with the `Json` feature type, which older `datasets` releases reject with `ValueError: Feature type 'Json' not found`. The pin is compatible with `transformers==4.46.0`.
+
 ## Usage
 
 ### Option 1: Google Colab
@@ -124,10 +127,22 @@ The first run must use `RESUME=false` and `INST=false`.
 
 ```bash
 docker build -t train-llama .
-docker run --gpus all -e HF_TOKEN=... -e INPUT_DS=roneneldan/TinyStories -e MAX_EXAMPLES=20000 train-llama
+docker run --gpus all -e HF_TOKEN=... -e PUSH_TO_HUB=true -e OUTPUT_REPO=your-name/your-model -e INPUT_DS=roneneldan/TinyStories -e MAX_EXAMPLES=20000 train-llama
 ```
 
-Without `SPACE_ID` set, the pipeline saves the model to `./output` and skips the Hub upload.
+Without `SPACE_ID` set, the pipeline saves the model to `./output`. Set `PUSH_TO_HUB=true` to also upload it to the Hub.
+
+### Logging in to the Hugging Face Hub
+
+Pushing needs a token with write access. In Python:
+
+```python
+from huggingface_hub import login
+
+login(token="hf_...")  # create a token at https://huggingface.co/settings/tokens
+```
+
+Or set the `HF_TOKEN` environment variable. Never commit a token to the repository. The pipeline checks the credentials before training starts, so a missing token fails immediately instead of after training.
 
 ## Pipeline
 

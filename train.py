@@ -118,6 +118,14 @@ def train_model(args, model, tokenizer, dataset):
                 print("Training paused before completion; will continue on next run.")
         else:
             save_model_to_disk(trainer, state=state)
+            if config.PUSH_TO_HUB:
+                msg = f"Training loss: {train_output.training_loss:.4f} (step {trainer.global_step})"
+                try:
+                    push_model_to_hub(trainer, state, msg)
+                except Exception as e:
+                    print(f"Failed to push model to hub: {e}")
+                    print("The model is still saved locally in ./output")
+                    raise
 
         print("Trained Model.")
     else:
@@ -127,6 +135,9 @@ def train_model(args, model, tokenizer, dataset):
 
 
 def main():
+    if config.PUSH_TO_HUB:
+        check_hub_login()
+
     torch.backends.cudnn.benchmark = True
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True

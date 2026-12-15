@@ -29,6 +29,9 @@ class Config:
 
     def _load_environment_variables(self):
         self.IS_SPACE = bool(os.environ.get("SPACE_ID"))
+        # When running outside a Space, push the finished model to the Hub
+        # (requires a logged-in session or HF_TOKEN).
+        self.PUSH_TO_HUB = os.environ.get("PUSH_TO_HUB", "false").lower() == "true"
         self._custom_processor = None
 
         self.epochs = float(os.environ.get("EPOCHS", "3"))
