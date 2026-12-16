@@ -86,6 +86,17 @@ Pre-training trains a new tokenizer on the dataset. Control it with:
 
 To reuse a tokenizer you already have, set `INPUT_TOK` to its Hub repo or local folder. Tokenizer training is then skipped.
 
+### Train a vocabulary on its own
+
+`tokenizer_train.py` trains a tokenizer without training a model. It reads either local text files (`TEXT_FILES`, a glob such as `corpus/*.txt`) or the dataset in `INPUT_DS`.
+
+```bash
+TEXT_FILES="corpus/*.txt" VOCAB_SIZE=16000 TOKENIZER_TYPE=bpe \
+NEW_TOKENS='["<|tool|>"]' TOKENIZER_OUT=my_tokenizer python tokenizer_train.py
+```
+
+The output folder can be passed to `prep.py` or `train.py` as `INPUT_TOK`. The script prints the vocabulary size and the compression (characters per token) as a quality check. Set `TOKENIZER_REPO` to push the tokenizer to the Hub.
+
 ### Custom system prompt
 
 Set `SYSTEM_PROMPT` to a string. During instruction fine-tuning (`INST=true`), each example is formatted as:
