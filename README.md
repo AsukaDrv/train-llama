@@ -48,6 +48,8 @@ The training pipeline is configured through environment variables. See the [conf
 | --- | --- | --- |
 | `TARGET_PARAMETERS` | `2e8` | Target total parameter count. The hidden size, layer count, and feed-forward size are chosen to get as close as possible. |
 | `VOCAB_SIZE` | `52000` | Vocabulary size used when training a new tokenizer |
+| `TOKENIZER_TYPE` | `bpe` | Algorithm for a new tokenizer: `bpe` (byte-level BPE) or `unigram` (SentencePiece-style) |
+| `SPECIAL_TOKENS` | see `config.py` | JSON with `bos_token`, `eos_token`, `unk_token`, `pad_token`, `mask_token`, and an `additional_special_tokens` list. All of them are included in the trained vocabulary. |
 | `TIE_WORD_EMBEDDINGS` | `true` | Tie input and output embeddings. This meaningfully reduces parameter count for small models, since the embedding table can be ~40% of parameters at the default settings. |
 | `NUM_KEY_VALUE_HEADS` | auto | Overrides the number of key/value heads for grouped-query attention. By default it is derived from the attention head count (roughly 4:1). |
 
@@ -57,8 +59,11 @@ The final output repository name gets a size suffix derived from the computed pa
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `INPUT_DS` | `nroggendorff/microrpus` | Dataset used for pre-training. Must have a `text` column. |
+| `INPUT_DS` | `wikimedia/wikipedia` | Dataset used for pre-training. Must have a `text` column. |
+| `INPUT_DS_CONFIG` | `20231101.en` for Wikipedia | Config (snapshot) name for datasets that have several, such as `wikimedia/wikipedia`. Set it to another snapshot, e.g. `YYYYMMDD.en`, to change the Wikipedia dump. |
 | `INST_DS` | `nroggendorff/elephant` | Dataset used for instruction fine-tuning. Must have a `text` column. |
+| `INST_DS_CONFIG` | empty | Config name for `INST_DS`, if the dataset has several |
+| `SYSTEM_PROMPT` | empty | System prompt added to every instruction example and to the chat template. See below. |
 | `MAX_EXAMPLES` | `0` | Caps the number of examples read from the dataset. `0` means use all of them. Useful for demos and smoke tests. |
 | `OUTPUT_REPO` | `nroggendorff/smallama` | Base name of the model repository to push to |
 | `INPUT_REPO` | output repo | Model repository to resume from |
@@ -70,6 +75,35 @@ The final output repository name gets a size suffix derived from the computed pa
 | `TEMP_DATA_REPO` | auto | Dataset repo used to store training state when running as a Space. Custom repos are never auto-deleted. |
 | `STARTUP_DURATION_TIMEOUT` | `350m` | Space runtime budget, in minutes (`m`) or hours (`h`) |
 | `TIMEOUT_BUFFER` | `20` | Minutes reserved before the timeout for the final save and push |
+
+### Custom tokenizer
+
+Pre-training trains a new tokenizer on the dataset. Control it with:
+
+- `VOCAB_SIZE`: the vocabulary size. For a small model (about 25M parameters) on English Wikipedia, `16000` works well. Larger vocabularies spend more of the model's capacity on the embedding table.
+- `TOKENIZER_TYPE`: `bpe` or `unigram`.
+- `SPECIAL_TOKENS`: your own special tokens. Every token listed here is part of the trained vocabulary.
+
+To reuse a tokenizer you already have, set `INPUT_TOK` to its Hub repo or local folder. Tokenizer training is then skipped.
+
+### Custom system prompt
+
+Set `SYSTEM_PROMPT` to a string. During instruction fine-tuning (`INST=true`), each example is formatted as:
+
+```
+<s><|system|>
+Your system prompt<|end|>
+<|user|>
+question<|end|>
+<|bot|>
+answer</s>
+```
+
+The chat template is updated to match, so you can build inference prompts with `tokenizer.apply_chat_template(messages, add_generation_prompt=True)`, where `messages` starts with a `{"role": "system", ...}` entry. The system prompt is not used during pre-training.
+
+### Long documents
+
+During pre-training, each document is split on paragraph boundaries into pieces of at most `MAX_LENGTH * 3` characters. Long Wikipedia articles are used in full instead of being truncated. Instruction examples are not split.
 
 ### Custom Dataset Processing
 
@@ -167,3 +201,4 @@ Contributions are welcome! Please adhere to [CONTRIBUTING](./CONTRIBUTING.md).
 - Each run saves a small `training_state.json` alongside the model (recording the global step and whether training fully finished). On the next `RESUME=true` run, this lets the learning-rate schedule continue smoothly instead of re-warming-up from scratch every time the Space restarts.
 - The Space variables `RESUME` and `INST` are managed automatically once a run pushes a checkpoint: if a run is stopped early by the timeout, `RESUME` is flipped to `true` so the next restart continues the same phase; once a phase (pretraining or instruction fine-tuning) genuinely finishes all its steps, the pipeline advances on its own (pretraining hands off to instruction fine-tuning with `RESUME` reset to `false`; instruction fine-tuning pauses the Space when done).
 - Padding positions are excluded from the loss.
+- Pre-training documents are chunked to fit `MAX_LENGTH`, so long articles are not truncated.

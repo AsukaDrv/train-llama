@@ -4,6 +4,7 @@ import warnings
 
 from datasets import load_dataset, Dataset, DownloadConfig
 from tokenizers import ByteLevelBPETokenizer
+from tokenizers.implementations import SentencePieceUnigramTokenizer
 from transformers import (
     AutoTokenizer,
     AutoModelForCausalLM,
@@ -105,31 +106,63 @@ def limit_examples(dataset):
     return dataset
 
 
-def load_data():
-    dataset_name = (
-        config.INSTRUCT_DATASET
-        if config.INSTRUCT_FINETUNE_BOOL
-        else config.INPUT_DATASET
-    )
+def load_source(dataset_name, dataset_config):
+    # Some datasets (e.g. wikimedia/wikipedia) need a config name such as "20231101.en".
     return limit_examples(
         load_dataset(
             dataset_name,
+            dataset_config or None,
             split="train",
             streaming=True,
             download_config=download_config,
         )
     )
+
+
+def load_data():
+    if config.INSTRUCT_FINETUNE_BOOL:
+        return load_source(config.INSTRUCT_DATASET, config.INST_DS_CONFIG)
+    return load_source(config.INPUT_DATASET, config.INPUT_DS_CONFIG)
 
 
 def load_full_dataset():
-    return limit_examples(
-        load_dataset(
-            config.INPUT_DATASET,
-            split="train",
-            streaming=True,
-            download_config=download_config,
-        )
-    )
+    return load_source(config.INPUT_DATASET, config.INPUT_DS_CONFIG)
+
+
+def chunk_text(text, max_chars):
+    """Split a long document on paragraph boundaries so that no example is truncated.
+
+    Each chunk is at most max_chars characters. Paragraphs longer than the limit
+    are split on the last space before the limit.
+    """
+    if len(text) <= max_chars:
+        return [text]
+
+    chunks, current = [], ""
+    for paragraph in text.split("\n\n"):
+        paragraph = paragraph.strip()
+        if not paragraph:
+            continue
+
+        while len(paragraph) > max_chars:
+            cut = paragraph.rfind(" ", 0, max_chars)
+            cut = cut if cut > 0 else max_chars
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(paragraph[:cut].strip())
+            paragraph = paragraph[cut:].strip()
+
+        candidate = f"{current}\n\n{paragraph}" if current else paragraph
+        if len(candidate) > max_chars:
+            chunks.append(current)
+            current = paragraph
+        else:
+            current = candidate
+
+    if current:
+        chunks.append(current)
+    return [c for c in chunks if c]
 
 
 def format_prompts(examples, tokenizer, isinst):
@@ -147,24 +180,44 @@ def format_prompts(examples, tokenizer, isinst):
     texts = [
         t for t in (process_text(text) for text in examples["text"]) if t is not None
     ]
-
-    if len(texts) == 0:
-        raise ValueError("No valid texts found in examples for formatting.")
-
     return {"text": texts}
 
 
+def collect_special_tokens():
+    """Flatten SPECIAL_TOKENS into a unique, ordered list of token strings."""
+    tokens = []
+    for value in config.SPECIAL_TOKENS.values():
+        for token in value if isinstance(value, list) else [value]:
+            if isinstance(token, str) and token and token not in tokens:
+                tokens.append(token)
+    return tokens
+
+
 def create_tokenizer(training_corpus):
-    tokenizer = ByteLevelBPETokenizer()
-    special_tokens = ["<s>", "<pad>", "</s>", "<unk>", "<mask>"]
-    tokenizer.train_from_iterator(
-        training_corpus,
-        vocab_size=config.VOCAB_SIZE,
-        min_frequency=2,
-        special_tokens=special_tokens,
+    special_tokens = collect_special_tokens()
+
+    if config.TOKENIZER_TYPE == "unigram":
+        tokenizer = SentencePieceUnigramTokenizer()
+        tokenizer.train_from_iterator(
+            training_corpus,
+            vocab_size=config.VOCAB_SIZE,
+            special_tokens=special_tokens,
+            unk_token=config.SPECIAL_TOKENS.get("unk_token", "<unk>"),
+        )
+    else:
+        tokenizer = ByteLevelBPETokenizer()
+        tokenizer.train_from_iterator(
+            training_corpus,
+            vocab_size=config.VOCAB_SIZE,
+            min_frequency=2,
+            special_tokens=special_tokens,
+        )
+
+    print(
+        f"Trained {config.TOKENIZER_TYPE} tokenizer: vocab_size={config.VOCAB_SIZE}, "
+        f"special_tokens={len(special_tokens)}"
     )
-    fast_tokenizer = PreTrainedTokenizerFast(tokenizer_object=tokenizer._tokenizer)
-    return fast_tokenizer
+    return PreTrainedTokenizerFast(tokenizer_object=tokenizer._tokenizer)
 
 
 def load_tokenizer():
@@ -182,9 +235,10 @@ def load_tokenizer():
 
 def get_training_corpus(dataset):
     buffer = []
-    for i, example in enumerate(dataset):
-        if example["text"] and len(example["text"].strip()) > 0:
-            buffer.append(example["text"])
+    for example in dataset:
+        text = example["text"]
+        if text and len(text.strip()) > 0:
+            buffer.append(text)
             if len(buffer) >= 1000:
                 yield buffer
                 buffer = []
@@ -193,6 +247,9 @@ def get_training_corpus(dataset):
 
 
 def configure_tokenizer(tokenizer):
+    # Stored on the tokenizer so the custom processor can read it.
+    tokenizer.system_prompt = config.SYSTEM_PROMPT
+
     if config.INSTRUCT_FINETUNE_BOOL and check_tokenizer_has_instruct_config(tokenizer):
         print("Skipping tokenizer configuration - already configured for instructions")
         return
@@ -261,13 +318,21 @@ def main(is_inst=config.INSTRUCT_FINETUNE_BOOL):
     configure_tokenizer(tokenizer)
     print("Tokenizer Configured.")
 
+    # Pre-training documents are split into chunks that fit in MAX_LENGTH, so long
+    # articles are used in full instead of being truncated. Instruction examples
+    # are kept whole because splitting would break the user/assistant structure.
+    max_chars = config.MAX_LENGTH * 3
+
     print("Processing and saving data in streaming mode..")
 
     def generate_examples():
         with tqdm(desc="Processing examples", unit=" examples") as pbar:
             for batch in batch_generator(dataset, 100):
+                raw = [item["text"] or "" for item in batch]
+                if not config.INSTRUCT_FINETUNE_BOOL:
+                    raw = [chunk for text in raw for chunk in chunk_text(text, max_chars)]
                 texts = format_prompts(
-                    {"text": [item["text"] for item in batch]},
+                    {"text": raw},
                     tokenizer,
                     config.INSTRUCT_FINETUNE_BOOL,
                 )["text"]
@@ -296,9 +361,14 @@ def main(is_inst=config.INSTRUCT_FINETUNE_BOOL):
 
     print("Saving Prepared Data..")
     final_dataset.save_to_disk("prepared_dataset")
+    if len(final_dataset) == 0:
+        raise ValueError(
+            "No training examples were produced. Check INPUT_DS, INPUT_DS_CONFIG, "
+            "and CUSTOM_PROCESSOR."
+        )
     tokenizer.save_pretrained("prepared_tokenizer")
     model.save_pretrained("prepared_model")
-    print("Prepared data saved.")
+    print(f"Prepared data saved ({len(final_dataset)} examples).")
 
 
 if __name__ == "__main__":

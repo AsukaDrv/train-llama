@@ -66,8 +66,24 @@ class Config:
         self.INSTRUCT_FINETUNE_BOOL = os.environ.get("INST", "false").lower() == "true"
         self.INST_SUFFIX = os.environ.get("INST_SUFFIX", "it")
 
-        self.INPUT_DATASET = os.environ.get("INPUT_DS", "nroggendorff/microrpus")
+        self.INPUT_DATASET = os.environ.get("INPUT_DS", "wikimedia/wikipedia")
         self.INSTRUCT_DATASET = os.environ.get("INST_DS", "nroggendorff/elephant")
+        self.INPUT_DS_CONFIG = os.environ.get(
+            "INPUT_DS_CONFIG",
+            "20231101.en" if self.INPUT_DATASET == "wikimedia/wikipedia" else "",
+        )
+        self.INST_DS_CONFIG = os.environ.get("INST_DS_CONFIG", "")
+
+        # Tokenizer algorithm used when a new tokenizer is trained.
+        self.TOKENIZER_TYPE = os.environ.get("TOKENIZER_TYPE", "bpe").lower()
+        if self.TOKENIZER_TYPE not in ("bpe", "unigram"):
+            raise ValueError(
+                f"TOKENIZER_TYPE must be 'bpe' or 'unigram', got {self.TOKENIZER_TYPE!r}"
+            )
+
+        # Optional system prompt. Applied to every instruction-tuning example and
+        # to the chat template, so the model learns to follow it.
+        self.SYSTEM_PROMPT = os.environ.get("SYSTEM_PROMPT", "")
         self.base_output_repo = os.environ.get("OUTPUT_REPO", "nroggendorff/smallama")
 
         self.space_timeout = os.environ.get("STARTUP_DURATION_TIMEOUT", "350m")
@@ -75,14 +91,15 @@ class Config:
         self.CUSTOM_PROCESSOR = os.environ.get(
             "CUSTOM_PROCESSOR",
             (
-                "conversation = [];"
+                "conversation = [{'role': 'system', 'content': tok.system_prompt}] "
+                "if getattr(tok, 'system_prompt', '') else [];"
                 "parts = text.split('<|end|>');"
                 "[conversation.extend(["
                 "    {'role': 'user', 'content': parts[i].replace('<|user|>', '').strip()},"
                 "    {'role': 'assistant', 'content': parts[i + 1].replace('<|bot|>', '').strip()}"
                 "]) for i in range(0, len(parts) - 1, 2) if i + 1 < len(parts)];"
                 "result = tok.apply_chat_template(conversation, tokenize=False) "
-                "if isinst and conversation "
+                "if isinst and len(conversation) > 0 and conversation[-1]['role'] == 'assistant' "
                 "else (tok.bos_token + text + tok.eos_token)"
             ),
         )
@@ -97,7 +114,7 @@ class Config:
                         "unk_token": "<unk>",
                         "pad_token": "<pad>",
                         "mask_token": "<mask>",
-                        "additional_special_tokens": ["<|user|>", "<|bot|>", "<|end|>"],
+                        "additional_special_tokens": ["<|user|>", "<|bot|>", "<|end|>", "<|system|>"],
                     }
                 ),
             )
@@ -105,7 +122,26 @@ class Config:
 
         self.CHAT_TEMPLATE = os.environ.get(
             "CHAT_TEMPLATE",
-            "{{ bos_token }}{% for message in messages %}{% if (message['role'] == 'user') != (loop.index0 % 2 == 0) %}{{ raise_exception('Conversation roles must alternate user/assistant/user/assistant/...') }}{% endif %}{% if message['role'] == 'user' %}{{ '<|user|>\n' + message['content'] + '<|end|>\n' }}{% elif message['role'] == 'assistant' %}{{ '<|bot|>\n' + message['content'] + '<|end|>\n' + eos_token}}{% else %}{{ raise_exception('Only user and assistant roles are supported!') }}{% endif %}{% endfor %}",
+            (
+                "{{ bos_token }}"
+                "{% if messages and messages[0]['role'] == 'system' %}"
+                "{{ '<|system|>\\n' + messages[0]['content'] + '<|end|>\\n' }}"
+                "{% set messages = messages[1:] %}"
+                "{% endif %}"
+                "{% for message in messages %}"
+                "{% if (message['role'] == 'user') != (loop.index0 % 2 == 0) %}"
+                "{{ raise_exception('Conversation roles must alternate user/assistant/user/assistant/...') }}"
+                "{% endif %}"
+                "{% if message['role'] == 'user' %}"
+                "{{ '<|user|>\\n' + message['content'] + '<|end|>\\n' }}"
+                "{% elif message['role'] == 'assistant' %}"
+                "{{ '<|bot|>\\n' + message['content'] + '<|end|>\\n' + eos_token }}"
+                "{% else %}"
+                "{{ raise_exception('Only system, user and assistant roles are supported!') }}"
+                "{% endif %}"
+                "{% endfor %}"
+                "{% if add_generation_prompt %}{{ '<|bot|>\\n' }}{% endif %}"
+            ),
         )
 
     def _determine_precision(self):
